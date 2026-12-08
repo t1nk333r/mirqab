@@ -38,15 +38,28 @@ done
 cp "$BIN/mirqab" "$BIN/mirqab-ui" "$tree/target/release/"
 
 # run_pkgbuild FUNCTION — as makepkg runs it: in a fresh shell that starts
-# in srcdir, under errexit, with cargo a no-op.
+# in srcdir, under errexit. cargo only writes its arguments to $CARGO_LOG,
+# and rustc names the host.
+export CARGO_LOG="$SANDBOX/cargo.log"
 run_pkgbuild() {
-    bash -Eeuo pipefail -c 'cd "$1" && source "$2" && cargo() { :; } && "$3"' \
-        _ "$srcdir" "$pkgbuild" "$1"
+    bash -Eeuo pipefail -c '
+        cd "$1" && source "$2"
+        cargo() { printf "cargo %s\n" "$*" >>"$CARGO_LOG"; }
+        rustc() { echo x86_64-unknown-linux-gnu; }
+        "$3"' _ "$srcdir" "$pkgbuild" "$1"
 }
-for fn in build package; do
+for fn in prepare build check package; do
     capture run_pkgbuild "$fn"
     status_is "$fn() runs" 0 "$STATUS"
     is "$fn() prints nothing" "" "$OUTPUT"
+done
+# The cargo calls the Rust packaging rules ask for: fetch with the lock in
+# prepare(), build and test offline, and build both installed binaries.
+is "the cargo calls" "cargo fetch --locked --target x86_64-unknown-linux-gnu
+cargo build --frozen --release -p mirqab -p mirqab-ui
+cargo test --frozen --workspace --exclude mirqab-ui" "$(<"$CARGO_LOG")"
+for c in mirqab mirqab-ui; do
+    is "$c is a workspace crate" "name = \"$c\"" "$(grep -m1 -x "name = \"$c\"" "$REPO/crates/$c/Cargo.toml" || true)"
 done
 
 expected="/usr/bin/mirqab
@@ -94,8 +107,8 @@ like "the fish completion names the command" "$(<"$pkgdir/usr/share/fish/vendor_
 # this table fails here, so a new link (libpulse for the Volume tab) adds
 # its package to depends and a row here.
 declare -A owner=(
-    [libc.so.6]=glibc [libm.so.6]=glibc [libgcc_s.so.1]=gcc-libs
-    [ld-linux-x86-64.so.2]=glibc [ld-linux-aarch64.so.1]=glibc
+    [libc.so.6]=glibc [libm.so.6]=glibc [libgcc_s.so.1]=libgcc
+    [ld-linux-x86-64.so.2]=glibc
     [libglib-2.0.so.0]=glib2 [libgobject-2.0.so.0]=glib2 [libgio-2.0.so.0]=glib2
     [libgraphene-1.0.so.0]=graphene [libpango-1.0.so.0]=pango
     [libgtk-4.so.1]=gtk4 [libadwaita-1.so.0]=libadwaita
@@ -115,10 +128,11 @@ while IFS= read -r lib; do
     fi
 done <<<"$needed"
 like "depends names the glyph font" "$depends" "ttf-nerd-fonts-symbols"
+like "and the icon theme the icons go into" "$depends" "hicolor-icon-theme"
 # shellcheck source=/dev/null
 is "the toolkit floors match the crates' features (architecture §2.2)" \
-    "gtk4>=1:4.16 libadwaita>=1:1.6" \
-    "$(source "$pkgbuild" && printf '%s\n' "${depends[@]}" | grep -E '^(gtk4|libadwaita)[<>=]' | xargs)"
+    "gtk4>=1:4.16 gtk4-layer-shell>=1.0 libadwaita>=1:1.6" \
+    "$(source "$pkgbuild" && printf '%s\n' "${depends[@]}" | grep -E '^(gtk4|gtk4-layer-shell|libadwaita)[<>=]' | xargs)"
 like "mirqab-ui builds against GTK 4.16" "$(<"$REPO/crates/mirqab-ui/Cargo.toml")" '"v4_16"'
 like "and libadwaita 1.6" "$(<"$REPO/crates/mirqab-ui/Cargo.toml")" '"v1_6"'
 

@@ -232,8 +232,17 @@ mirqab open
 
 Do not enable `mirqab-ui.service`: `mirqab open` starts it when needed.
 
-To update, run `makepkg -si -p PKGBUILD-git` in `dist/` again, then
-`systemctl --user restart mirqab.service`.
+To update, pull the clone first, so the PKGBUILD itself is current, then
+build again and restart the daemon:
+
+```sh
+git pull --ff-only
+makepkg -si -p PKGBUILD-git
+systemctl --user restart mirqab.service
+```
+
+`makepkg --nocheck` skips the tests, which take most of the build time
+after the first.
 
 To remove it, stop the daemon, then remove the package. Your settings in
 `~/.config/mirqab` and your history in `~/.local/state/mirqab` stay;
