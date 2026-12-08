@@ -268,7 +268,10 @@ mapfile -t shell_files < <(
         [[ -f $f ]] || continue
         case $f in
         *.sh) printf '%s\n' "$f" ;;
-        *) head -n1 "$f" 2>/dev/null | grep -qE '^#!.*\b(ba)?sh\b' && printf '%s\n' "$f" ;;
+        # Not a pipe: under pipefail, grep -q's early exit can fail head with
+        # SIGPIPE (shellcheck SC2337). Not a here-string: binary files' NUL
+        # bytes would warn.
+        *) grep -qE '^#!.*\b(ba)?sh\b' < <(head -n1 "$f" 2>/dev/null) && printf '%s\n' "$f" ;;
         esac
     done
 )

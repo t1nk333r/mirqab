@@ -177,7 +177,9 @@ measure() {
     # is new, so nothing else knows it.
     local p
     for p in $(pgrep -x mirqab-ui || true); do
-        if tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null | grep -qxF -- "$sock"; then
+        # Not a pipe: under pipefail, grep -q's early exit can fail tr with
+        # SIGPIPE and turn a match into a miss (shellcheck SC2337).
+        if grep -qxF -- "$sock" < <(tr '\0' '\n' <"/proc/$p/cmdline" 2>/dev/null); then
             fail "a mirqab-ui (pid $p) is attached to $sock"
             return
         fi

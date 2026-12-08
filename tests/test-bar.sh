@@ -32,7 +32,7 @@ status_is "--watch with no daemon exits 2" 2 "$STATUS"
 
 # A copy of root-desktop, so the watch case can swap counters under it.
 ROOT="$SANDBOX/root"
-cp -r "$FIXTURES/root-desktop" "$ROOT"
+cp -R "$FIXTURES/root-desktop" "$ROOT"
 start_daemon "$ROOT"
 
 for item in cpu mem temp gpu load combo; do
