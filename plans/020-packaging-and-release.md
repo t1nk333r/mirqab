@@ -10,7 +10,69 @@
   is updated as tabs land)
 - **Category**: packaging
 - **Planned at**: 2026-11-13, from the owner: "packaging for Arch"
-- **State**: PLANNED
+- **State**: IN PROGRESS (2026-12-08). Two phases (below). Phase 1, the
+  `mirqab-git` package, is built; phase 2, the tagged release, is not.
+
+## Phases
+
+| Phase | What | State |
+|-------|------|-------|
+| 1 | `dist/PKGBUILD-git`, `dist/mirqab.install`, `tests/test-packaging.sh`, the README's install, update and removal steps | built (below) |
+| 2 | `dist/PKGBUILD` for a tag, `dist/deps.toml` and its lookup in `mirqab status`, `tools/release.sh`, `release.yml` and its `package` job, `CHANGELOG.md`, `docs/release.md` | planned |
+
+The owner asked for phase 1 first (2026-12-08), so that mirqab installs
+through pacman on a freshly installed machine instead of as copies in
+`~/.local/bin`.
+
+## Phase 1 as built (2026-12-08)
+
+The package ships what `main` has today, not the whole table under
+"What the package installs":
+
+- **Two binaries.** `mirqab-fand` is still a stub
+  (`crates/mirqab-fand/src/main.rs:1`), and its system unit and the
+  `helper-enable` and `helper-disable` scripts do not exist yet. They join
+  the package with plan 015, and so does `pre_remove`, which has no helper
+  to stop until then. `cities.json` and `landmask.json` (plans 016, 017)
+  and `report.schema.json` (plan 019) join with their plans.
+  `config.schema.json` is shipped under `/usr/share/mirqab/` for editors
+  that check `config.json` against it. The binaries do not read it; only
+  tests do (`crates/mirqab-core/src/config.rs:511`, inside the test module
+  that starts at line 305).
+- **`depends` is what the binaries link**, read with `readelf -d` on the
+  release build, plus the glyph font: `gcc-libs`, `glibc`, `glib2`,
+  `graphene`, `gtk4>=1:4.16`, `gtk4-layer-shell`, `libadwaita>=1:1.6`,
+  `pango`, `sqlite`, `ttf-nerd-fonts-symbols`. `gtk4` and `libadwaita`
+  carry epoch 1 in Arch (`gtk4 1:4.24.1-1` above), so the floors name it.
+  `curl`, `polkit`, `tzdata` and `libpulse` are left out until a tab uses
+  them: nothing links or runs them today. `tests/test-packaging.sh` maps
+  every linked library to its package and fails on one it does not know,
+  so a new link (`libpulse` with plan 014) cannot be missed.
+- **One `optdepends`**: `nvidia-utils`, for `nvidia-smi`
+  (`crates/mirqab-core/src/samplers/system/mod.rs:262`). Nothing else the
+  built tabs run is optional on Arch (`systemctl`, `pacman`).
+- **`dist/deps.toml` waits for phase 2.** With one optional dependency,
+  a generated list and a lookup in `mirqab status` have nothing to report.
+  The test above keeps `depends` honest in the meantime.
+- **`dist/PKGBUILD` waits for phase 2.** No tag exists, so it has no
+  tarball to checksum. `tools/release.sh` writes both.
+- **`pkgver()`** gives `r<count>.g<hash>` before the first tag and
+  `<tag>.r<n>.g<hash>` after it. A version that starts with `r` sorts
+  below a numbered one, so the first tagged build is an upgrade
+  (https://wiki.archlinux.org/title/VCS_package_guidelines). The test
+  checks both forms and their order with `vercmp`.
+- **The scriptlet** enables nothing. `post_install` prints
+  `systemctl --user enable --now mirqab.socket mirqab.service`, the
+  README's command, not the socket alone as "What the package installs"
+  says: the service is wanted by `default.target` so history is kept from
+  login (`dist/mirqab.service:16`), and the socket alone would start the
+  daemon only on a first client. `post_upgrade` says to restart the
+  daemon, which keeps running the old binary. `post_remove` says how to
+  stop a daemon that is still running and that the user's state stays.
+  Both are additions to the plan's one message.
+- **Completions** come from `mirqab completions <shell>` in `build()`,
+  which already exists (`crates/mirqab/src/main.rs:130`), so checklist
+  step 4 needs no new file.
 
 ## Problem
 
