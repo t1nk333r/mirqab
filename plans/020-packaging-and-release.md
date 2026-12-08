@@ -10,7 +10,80 @@
   is updated as tabs land)
 - **Category**: packaging
 - **Planned at**: 2026-11-13, from the owner: "packaging for Arch"
-- **State**: PLANNED
+- **State**: IN PROGRESS (2026-12-08). Two phases (below). Phase 1, the
+  `mirqab-git` package, is built; phase 2, the tagged release, is not.
+
+## Phases
+
+| Phase | What | State |
+|-------|------|-------|
+| 1 | `dist/PKGBUILD-git`, `dist/mirqab.install`, `tests/test-packaging.sh`, the README's install, update and removal steps | built (below) |
+| 2 | `dist/PKGBUILD` for a tag, `dist/deps.toml` and its lookup in `mirqab status`, `tools/release.sh`, `release.yml` and its `package` job, `CHANGELOG.md`, `docs/release.md` | planned |
+
+The owner asked for phase 1 first (2026-12-08), so that mirqab installs
+through pacman on a freshly installed machine instead of as copies in
+`~/.local/bin`.
+
+## Phase 1 as built (2026-12-08)
+
+The package ships what `main` has today, not the whole table under
+"What the package installs":
+
+- **Two binaries.** `mirqab-fand` is still a stub
+  (`crates/mirqab-fand/src/main.rs:1`), and its system unit and the
+  `helper-enable` and `helper-disable` scripts do not exist yet. They join
+  the package with plan 015, and so does `pre_remove`, which has no helper
+  to stop until then. `cities.json` and `landmask.json` (plans 016, 017)
+  and `report.schema.json` (plan 019) join with their plans.
+  `config.schema.json` is shipped under `/usr/share/mirqab/` for editors
+  that check `config.json` against it. The binaries do not read it; only
+  tests do (`crates/mirqab-core/src/config.rs:511`, inside the test module
+  that starts at line 305).
+- **`depends` is what the binaries link**, read with `readelf -d` on the
+  release build, plus the glyph font and the icon theme the icons go
+  into: `glibc`, `glib2`, `graphene`, `gtk4>=1:4.16`,
+  `gtk4-layer-shell>=1.0`, `hicolor-icon-theme`, `libadwaita>=1:1.6`,
+  `libgcc`, `pango`, `sqlite`, `ttf-nerd-fonts-symbols`. `libgcc_s` is
+  `libgcc`'s (`pacman -Qo`), and `gtk4` itself depends on `libgcc`;
+  `gcc-libs` now pulls in every GCC runtime. `gtk4` and
+  `libadwaita` carry epoch 1 in Arch (`gtk4 1:4.24.1-1` above), so the
+  floors name it. The layer-shell floor is its `-sys` crate's
+  `system-deps` version without the `v1_3` feature. `python` is in
+  `checkdepends`: `crates/mirqab/tests/cli.rs:664` runs `python3`.
+- **x86_64 only.** No aarch64 build was tried.
+  `curl`, `polkit`, `tzdata` and `libpulse` are left out until a tab uses
+  them: nothing links or runs them today. `tests/test-packaging.sh` maps
+  every library the debug build links (the same set as the release build
+  today) to its package and fails on one it does not know, so a new link
+  (`libpulse` with plan 014) cannot be missed. It also runs `prepare()`,
+  `build()` and `check()` with `cargo` recording its arguments, and
+  checks the three cargo command lines.
+- **One `optdepends`**: `nvidia-utils`, for `nvidia-smi`
+  (`crates/mirqab-core/src/samplers/system/mod.rs:262`). Nothing else the
+  built tabs run is optional on Arch (`systemctl`, `pacman`).
+- **`dist/deps.toml` waits for phase 2.** With one optional dependency,
+  a generated list and a lookup in `mirqab status` have nothing to report.
+  The test above keeps `depends` honest in the meantime.
+- **`dist/PKGBUILD` waits for phase 2.** No tag exists, so it has no
+  tarball to checksum. `tools/release.sh` writes both.
+- **`pkgver()`** gives `r<count>.g<hash>` before the first tag and
+  `<tag>.r<n>.g<hash>` after it. A version that starts with `r` sorts
+  below a numbered one, so the first tagged build is an upgrade
+  (https://wiki.archlinux.org/title/VCS_package_guidelines). The test
+  checks both forms and their order with `vercmp`.
+- **The scriptlet** enables nothing. `post_install` prints
+  `systemctl --user enable --now mirqab.socket mirqab.service`, the
+  README's command, not the socket alone as "What the package installs"
+  says: the service is wanted by `default.target` so history is kept from
+  login (`dist/mirqab.service:16`), and the socket alone would start the
+  daemon only on a first client. `post_upgrade` says to restart the
+  daemon, which keeps running the old binary, and to reopen an open
+  window. `post_remove` says how to
+  stop a daemon that is still running and that the user's state stays.
+  Both are additions to the plan's one message.
+- **Completions** come from `mirqab completions <shell>` in `build()`,
+  which already exists (`crates/mirqab/src/main.rs:130`), so checklist
+  step 4 needs no new file.
 
 ## Problem
 
@@ -194,3 +267,55 @@ user's config)
   `zic` from `tzdata` for plan 016's fixtures, and a private D-Bus
   daemon for the fake services; if the chroot cannot, mark those tests
   `#[ignore]` under a `packaging` cfg and say so here).
+
+### Results (2026-12-08, phase 1)
+
+Checked by a clean-room build: `makepkg` of `dist/PKGBUILD-git` from
+this branch, as an unprivileged user in a fresh `archlinux:latest`
+container, then `namcap`, `pacman -U`, and `pacman -R`.
+
+- **Floors: not checked.** No container with GTK 4.16 and libadwaita 1.6
+  was at hand. Tested with Arch's current packages on 2026-12-08 (the
+  development machine has `gtk4 1:4.24.2-1` and `libadwaita
+  1:1.10.0-1`). The floors stay as the crates'
+  features state them (`crates/mirqab-ui/Cargo.toml:18-19`).
+- **namcap: no errors.** It warned about the package, and each warning
+  was handled. The `hicolor-icon-theme` and `libgcc` dependencies it
+  found are now in `depends`, in place of `gcc-libs`. It called
+  `ttf-nerd-fonts-symbols` perhaps unneeded. The font is drawn by name,
+  so no library links it. It saw QtQuick and
+  Quickshell imports in the haseen example under `/usr/share/doc`, which
+  is documentation and never run. There is no system unit yet (above),
+  so the question about one waits for plan 015.
+- **`check()` passed in the clean container** with no test ignored. No
+  test needs `zic` or a D-Bus daemon yet; plan 016 and the fake services
+  will answer that part.
+- **The empty debug package.** The release profile strips the binaries
+  (`Cargo.toml`, `[profile.release]`), so makepkg's `debug` option made an
+  empty `mirqab-git-debug` and `gdb-add-index` reported "No debugging
+  symbols". `options=(!debug)` turns it off.
+- **Install and remove.** The installed files were exactly the list in
+  `tests/test-packaging.sh`. `mirqab --version` printed `mirqab 0.1.0`.
+  No `mirqab` unit was enabled under `/etc/systemd`, and `pacman -R` left
+  no `mirqab` path under `/usr`. `post_install` and `post_remove` printed
+  their messages.
+
+### Review (2026-12-08)
+
+Cross-family review (GPT-6.1 Sol) is outstanding: `delegate_task` refused
+`codex/gpt-6.1-sol` with `model_unavailable` (the provider advertised
+only Claude models and DeepSeek Flash). As in plan 023, a fresh-context
+Opus 5.5 reviewer read `c0364cd` as a stopgap. Its findings and what was
+done:
+
+| # | Finding | Done |
+|---|---------|------|
+| 1 | The README's update step rebuilt new source with the clone's old PKGBUILD | The step pulls the clone first |
+| 2 | Stock `makepkg.conf` builds and installs an empty `mirqab-git-debug`, which `pacman -R mirqab-git` leaves behind | `options=(!debug)` |
+| 3 | `libgcc_s` belongs to `libgcc`; `gcc-libs` pulls every GCC runtime | `libgcc` in `depends` and in the test's table |
+| 4 | The test ran neither `prepare()` nor `check()` and ignored cargo's arguments | Both run; the cargo lines are checked |
+| 5 | `check()` runs the tests in the user's session, not the sandbox, and can be slow | `--nocheck` is in the README and the PKGBUILD. The clean-container run passed. Not changed otherwise |
+| 6 | `python3` is needed by a test | `checkdepends=(python)` |
+| 7 | `hicolor-icon-theme` | In `depends` |
+| 8 | An open window keeps the old binary after an upgrade | `post_upgrade` says to reopen it |
+| 9 | No layer-shell floor; aarch64 untested; which build the test reads | `>=1.0`; `arch=(x86_64)`; stated above |

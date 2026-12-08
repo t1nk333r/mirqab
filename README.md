@@ -206,6 +206,59 @@ tested on an Arch-based system; other distributions are untested.
 
 ## Try it
 
+### Install the package
+
+On an Arch-based system, build and install the `mirqab-git` package with
+the PKGBUILD in `dist/`:
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/t1nk333r/mirqab
+cd mirqab/dist
+makepkg -si -p PKGBUILD-git
+```
+
+`makepkg` builds the newest commit on `main` from GitHub, runs the tests
+that need no display, and has pacman install the package and its
+dependencies, the Symbols Nerd Font among them. The package turns nothing
+on. Start the daemon for your user. It then starts at every login, so
+history is kept even when nothing is connected:
+
+```sh
+systemctl --user enable --now mirqab.socket mirqab.service
+mirqab status
+mirqab open
+```
+
+Do not enable `mirqab-ui.service`: `mirqab open` starts it when needed.
+
+To update, pull the clone first, so the PKGBUILD itself is current, then
+build again and restart the daemon:
+
+```sh
+git pull --ff-only
+makepkg -si -p PKGBUILD-git
+systemctl --user restart mirqab.service
+```
+
+`makepkg --nocheck` skips the tests, which take most of the build time
+after the first.
+
+To remove it, stop the daemon, then remove the package. Your settings in
+`~/.config/mirqab` and your history in `~/.local/state/mirqab` stay;
+delete them yourself if you no longer want them:
+
+```sh
+systemctl --user disable --now mirqab.service mirqab.socket
+sudo pacman -R mirqab-git
+```
+
+Copies of the units in `~/.config/systemd/user`, from an install by hand,
+take precedence over the packaged ones in `/usr/lib/systemd/user`. Remove
+them, then run `systemctl --user daemon-reload`.
+
+### Build from source
+
 Build from source on an Arch-based system. The interface draws its icons
 with Symbols Nerd Font (`ttf-nerd-fonts-symbols`):
 
@@ -227,8 +280,8 @@ mirqab daemon
 In another shell, `mirqab status` reads from it. With no daemon running,
 `status` exits 2 and says how to start one.
 
-To run the daemon as a user service, copy the units in `dist/` to
-`~/.config/systemd/user/`. No package installs them yet. Enable the socket
+To run the daemon as a user service without the package, copy the units
+in `dist/` to `~/.config/systemd/user/`. Enable the socket
 and the service: the service starts the daemon at login, so history is
 kept even when no client is connected. Copy `mirqab-ui.service` too, but
 do not enable it. `mirqab open` starts it when needed.
@@ -257,7 +310,8 @@ systemctl --user import-environment WAYLAND_DISPLAY
 The setting lasts until the end of the login session.
 
 If it reports that it could not start `mirqab-ui.service`, the unit is
-missing or broken: check that it is in `~/.config/systemd/user`, and run
+missing or broken: check that it is in `/usr/lib/systemd/user` (the
+package) or `~/.config/systemd/user` (a copy), and run
 `systemctl --user daemon-reload` after copying it.
 
 A daemon started on another socket (`mirqab --socket PATH daemon`) does
@@ -333,8 +387,8 @@ the socket unit starts the daemon again on the next client after Quit
 daemon, such as `mirqab open` or a bar item, and the tray with it. If the
 session bus is missing when the daemon starts, it logs
 `tray: not shown (...)` and runs without a tray. It does not retry, so the
-tray appears at the next start. Until a package installs the icons, copy
-them into your icon theme:
+tray appears at the next start. The package installs the icons. Built
+from source, copy them into your icon theme:
 
 ```sh
 install -Dm644 dist/icons/mirqab.svg ~/.local/share/icons/hicolor/scalable/apps/mirqab.svg

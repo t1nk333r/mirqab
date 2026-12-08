@@ -1,1 +1,7 @@
 /target/
+
+# makepkg run in dist/ (plan 020)
+/dist/src/
+/dist/pkg/
+/dist/mirqab/
+/dist/*.pkg.tar.*

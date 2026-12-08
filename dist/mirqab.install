@@ -1,0 +1,25 @@
+# mirqab.install: pacman scriptlet for the mirqab packages (plan 020).
+# It enables nothing. A package does not turn on a user's units; it says
+# how to turn them on. The daemon runs as the user, never as root.
+
+post_install() {
+    echo '==> Start mirqab for your user (it then starts at every login):'
+    echo '      systemctl --user enable --now mirqab.socket mirqab.service'
+    echo '==> Open the window with: mirqab open'
+}
+
+post_upgrade() {
+    # The running daemon is still the old binary until it restarts.
+    echo '==> Restart the daemon to run the new version:'
+    echo '      systemctl --user restart mirqab.service'
+    echo '==> Close and reopen the window if it is open.'
+}
+
+post_remove() {
+    # A daemon that was running keeps running until it is stopped or the
+    # user logs out. The links `enable` made in ~/.config/systemd/user now
+    # point at nothing, and systemd skips them.
+    echo '==> Stop a daemon that is still running with:'
+    echo '      systemctl --user stop mirqab.service mirqab.socket'
+    echo '==> Your settings and history stay in ~/.config/mirqab and ~/.local/state/mirqab.'
+}

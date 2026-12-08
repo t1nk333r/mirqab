@@ -25,7 +25,7 @@ Read `docs/architecture.md` first: it is the contract the plans build to.
 | 017 | Weather tab | M6 | P2 | M | 001 016 | PLANNED |
 | 018 | Trends, spike rewind, alerts and "why is it slow" | M7 | P2 | L | 002 006 010 011 | PLANNED |
 | 019 | Support tab and the health report | M7 | P3 | M | 010 012 013 018 | PLANNED |
-| 020 | Packaging and release | M8 | P2 | S | 001–005 | PLANNED |
+| 020 | Packaging and release | M8 | P2 | S | 001–005 | IN PROGRESS |
 | 021 | Tray icon on any bar | M2 | P1 | S | 004 | DONE |
 | 022 | A real window by default | M2 | P1 | S | 001 004 | DONE |
 | 023 | Audit of 2026-11-21 | — | P1 | M | 001–007 | IN REVIEW |
