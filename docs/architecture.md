@@ -639,6 +639,7 @@ to a daemon:
 | Config | `~/.config/mirqab/config.json`, schema `share/mirqab/config.schema.json` |
 | Theme override | `~/.config/mirqab/theme.json` (token names to colours; §7.3) |
 | History | `~/.local/state/mirqab/history.db` |
+| Secrets (write-only) | `~/.local/state/mirqab/secrets.json`, 0600: the management key of a CLIProxyAPI provider the user added (plan 008). Written only by `agents.provider.set` through `act.rs`; no request returns it. Never in `config.json`, which may be a dotfiles symlink |
 | Cache (weather, geocoding) | `~/.cache/mirqab/` |
 | Shipped defaults | `/usr/share/mirqab/` |
 
@@ -1164,6 +1165,7 @@ on or start, except Weather when its tab, card or bar item is in use.
 | Speed test endpoint | The user set one and presses Run | Random bytes |
 | Public IP endpoint | The user set one and presses Show | Nothing but the request |
 | Agent usage endpoints | Opt-in, Agents tab visible, at most every 5 min | The agent's own token to its own vendor |
+| A CLIProxyAPI provider's management API | The user added the provider; Agents tab visible, every 30 s | The management key, to the URL the user entered (HTTPS, or HTTP to loopback only) |
 | ICMP echo to a configured host | Opt-in latency, at most every 10 s | An echo |
 
 Decisions of 2026-11-13 (owner):

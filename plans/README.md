@@ -30,6 +30,7 @@ Read `docs/architecture.md` first: it is the contract the plans build to.
 | 022 | A real window by default | M2 | P1 | S | 001 004 | DONE |
 | 023 | Audit of 2026-11-21 | — | P1 | M | 001–007 | IN REVIEW |
 | 024 | Audit of 2026-11-26 | — | P1 | M | 001–007 023 | IN REVIEW |
+| 025 | What to take from vorssaint-utils | — | P2 | S | 008 015 | IN REVIEW |
 
 ## Milestones
 
@@ -109,6 +110,7 @@ written into the plan it affects, with the date.
 | 12 | An Unlicense dependency | Accepted (2026-11-13): Unlicense goes on `cargo deny`'s allow-list for `ksni` only | plan 004 |
 | 13 | `libpulse` required or optional | A hard dependency of the package (2026-11-13) | plans 014, 020 |
 | 14 | Hardware for acceptance | Fans and Battery ship tested on fixtures, marked so; the owner runs the hardware steps later (2026-11-13) | plans 013, 015 |
+| 15 | CLIProxyAPI | Supported in the Agents tab (2026-12-11), read-only: the process, where it listens and routed sessions always; accounts and quota once the user adds it as a provider: pick CPA from a dropdown in the Agents panel, then give its URL and management key (the key kept write-only in a 0600 state file). The owner runs it as Claude Code's provider, so a routed Claude session's limits come from the proxy's accounts, not Claude Code's sign-in | plan 008 |
 
 ### What the toolkit change moved
 
@@ -135,3 +137,4 @@ inside plans:
 
 Questions 2 to 5 of this list were answered on 2026-11-13 (rows 11 to 14
 above).
+
