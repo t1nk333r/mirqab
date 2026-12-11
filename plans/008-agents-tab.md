@@ -11,7 +11,9 @@
   change without notice.
 - **Depends on**: 001, 005, 006, 007
 - **Category**: tab
-- **Planned at**: 2026-11-13, from the owner
+- **Planned at**: 2026-11-13, from the owner. Amended 2026-12-11, from
+  the owner ("i want support for the cliproxyapi as well"): the
+  CLIProxyAPI section below.
 - **State**: PLANNED
 
 ## Problem
@@ -22,6 +24,23 @@ of each agent, what each is running, which one is waiting for the user,
 what was left behind, and the usage limits
 (https://statspace.app/features/agents, read 2026-11-13). The owner named
 the agents: Claude Code, Codex, Cursor, Aider, Gemini CLI and opencode.
+
+On 2026-12-11 the owner added CLIProxyAPI
+(https://github.com/router-for-me/CLIProxyAPI, MIT). It is not an agent.
+It is a local proxy that agents talk to in place of a vendor's API. It
+spreads their requests over several signed-in accounts (Claude, Codex,
+Gemini and others), and it cools an account down when that account hits
+its quota. A user who routes agents through it wants to know three
+things:
+
+- whether the proxy is running, and where it listens;
+- which sessions go through it;
+- how each account is doing: its quota, any cool-down, sign-in trouble
+  and recent failures.
+
+Facts about CLIProxyAPI below were read at commit
+`8aaf875c8dddf577d47f57b01206bdffa255ddbb` (2026-12-10) and are cited
+as paths in that tree.
 
 ## Linux data sources
 
@@ -41,6 +60,11 @@ No root anywhere. Everything is the user's own files and processes.
 | Cursor | `cursor-agent` processes; the editor's agent state is in its own storage and is not read. Process detection only |
 | Claude usage limits (opt-in) | `GET https://api.anthropic.com/api/oauth/usage` with `Authorization: Bearer <token>` and `anthropic-beta: oauth-2025-04-20`; token at `~/.claude/.credentials.json` → `claudeAiOauth.accessToken`; reply has `five_hour` and `seven_day`. Evidence: haseen `share/haseen/omarchy/bin/omarchy-agent-usage-claude` lines 79, 637, 769, 807–808. The endpoint is not a documented public API |
 | Idle | A process's CPU time delta over 10 minutes |
+| CLIProxyAPI process | Plan 006's process cache. Release archives name the binary `cli-proxy-api` (`.github/workflows/release.yaml:166`). The Docker build names it `CLIProxyAPI` (`Dockerfile:17`), and the image is `eceasy/cli-proxy-api` (`.github/workflows/docker-image.yml:10`) **[unverified]** on the machine |
+| Where it listens | Plan 007's listening-socket table, for the proxy's pid. The default port is 8317, and the default host `""` binds every interface (`config.example.yaml`, `server.host`, `server.port`) |
+| Sessions routed through it | `/proc/net/tcp` and `tcp6` rows in state `01` (established) whose remote end is the proxy's port on a loopback address, mapped to pids through `/proc/<pid>/fd` exactly as plan 007 maps listeners. No environment value is read (privacy rule 4), so `ANTHROPIC_BASE_URL` is not used |
+| Accounts, quota, cool-downs (opt-in) | `GET /v0/management/auth-files` on the proxy (`internal/api/server_management.go:180`). It returns `{"observed_at", "files":[…]}` (`internal/api/handlers/management/auth_files.go:178`); see "CLIProxyAPI" under Design for the fields kept. Needs the proxy's management key (below) |
+| The management key | `Authorization: Bearer <key>` (`docs/management-api-v8.md`, "Access"). Every management request needs it, from localhost too. An empty `management.secret-key` turns the API off (`config.example.yaml`, `management`). The proxy hashes a plaintext key on start-up (same place), so the key cannot be read back from its config. There is no read-only key. The only other routes in are `MANAGEMENT_PASSWORD` in the proxy's own environment (`internal/api/server.go:167`) and a runtime-only password for apps that embed the proxy (`sdk/api/options.go:33-35`); mirqab can use neither |
 
 ## Not possible on Linux
 
@@ -51,6 +75,8 @@ Nothing is impossible; three things are limited:
 | "Needs you" for every agent | Only where the agent writes its state. Claude Code: the `status` field. Others: inferred from the transcript's last record when the format allows, otherwise absent |
 | Usage limits for every agent | Claude (endpoint, opt-in) and Codex (local logs). Others: absent |
 | Cursor sessions | Processes only |
+| CLIProxyAPI accounts without the key | Not possible. With no key the card shows the process, where it listens and the routed sessions, and nothing about accounts |
+| CLIProxyAPI quota between requests | The proxy records quota from upstream response headers (`sdk/cliproxy/auth/quota_signals.go:27-45`). An account nobody used recently has no fresh reading; the card shows each reading's age |
 
 ## Design
 
@@ -98,6 +124,108 @@ trait AgentAdapter {
 An adapter whose files are missing or unparseable returns what it can from
 processes alone. A parse failure is counted in `status`, never fatal.
 
+### CLIProxyAPI
+
+A module of its own (`agents/proxy/cliproxyapi.rs`), not an adapter: it
+has no sessions of its own. It works in two levels.
+
+**Level 1: always on, needs nothing.** When plan 006 sees a
+`cli-proxy-api` process, the module reports:
+
+- its pid;
+- the ports it listens on, from plan 007's table;
+- whether any of those ports is bound to every interface. That is the
+  proxy's default, and it puts the proxy on the local network, so the
+  card says so.
+
+On each 5 s sweep, every agent session whose processes hold an
+established loopback connection to one of those ports is marked as
+routed through the proxy. An idle connection may close between
+requests, so the mark lasts 10 minutes after it was last seen.
+
+If no such process exists, nothing is probed: mirqab never knocks on
+port 8317 to find out.
+
+**Level 2: accounts, opt-in.** Off until the user names a key file.
+
+- **The key.**
+  - The setting `agents.cliproxyapi.keyFile` holds a path to a file the
+    user creates, holding the proxy's management key. It is empty by
+    default.
+  - mirqab never stores the key in `config.json` and never writes the
+    file.
+  - On each request the file is opened with `O_NOFOLLOW`. It must be
+    owned by the user and unreadable by group and others; otherwise the
+    card shows "key file is readable by others" and makes no request.
+  - The key is read (4 KiB at most), passed to `curl` on stdin
+    (`--config -`), and dropped. This is the same path as the agents'
+    tokens (privacy rule 3): never in argv, never logged, never copied.
+- **The request.** Exactly one:
+  - `GET <base>/v0/management/auth-files`, with a 3 s timeout and a
+    1 MiB cap on the reply;
+  - `<base>` is `http://127.0.0.1:<port>` from level 1, or the setting
+    `agents.cliproxyapi.url` when the proxy uses TLS or a non-loopback
+    address;
+  - the path is a constant in the request builder, which takes no path
+    argument. No other endpoint can be called, and nothing is ever
+    written to the proxy.
+- **When.** Once when the Agents page becomes visible, then every 30 s
+  while it stays visible, with at most one request in flight. Never
+  while the page is hidden: no bar item or badge uses level 2.
+- **What is kept from each entry.** The reply is decoded into a struct
+  that has only these fields. Unknown fields are skipped by the
+  decoder, and the raw reply is dropped after decoding:
+  - `provider`, `auth_index`, `disabled`, `unavailable`,
+    `requires_sign_in`, `status`;
+  - `next_retry_after`;
+  - `cooldowns[].{scope, reason, retry_at}`;
+  - `success`, `failed` and `recent_requests[].{time, success, failed}`;
+  - `quota.observed_at` and `quota.signals`. The signals are reduced
+    to the limit windows below and then dropped;
+  - `label`, for the page only (see below).
+
+  These are never kept: `email`, `id_token`, `name` and `path` (the file
+  name often holds the e-mail address), `account`, `project_id`, `note`.
+- **Limits from quota signals.** The proxy keeps the quota headers of
+  each account's last upstream reply (`quota_signals.go:197-240`):
+  - **Claude:** `anthropic-ratelimit-unified-5h-utilization` (a fraction;
+    `internal/runtime/executor/claude_executor_ratelimit_headers_test.go:30`)
+    and `anthropic-ratelimit-unified-7d-reset` (Unix seconds;
+    `claude_executor_ratelimit_test.go:255`), with their `7d` and `5h`
+    counterparts **[unverified]**.
+  - **Codex:** `x-codex-primary-*` and `x-codex-secondary-*` with
+    `-used-percent`, `-window-minutes`, `-reset-at` and
+    `-reset-after-seconds`. Which window is which follows
+    `-window-minutes`, as for Codex's own logs.
+  - Other providers carry no signals (`quota_signals.go:18-25`), so
+    their accounts show only status and requests.
+- **State of an account,** first match wins:
+  1. `disabled`;
+  2. `signIn` (`requires_sign_in`);
+  3. `quota` (a limit window at 100 %, or a cool-down whose reason is
+     quota);
+  4. `cooling` (`unavailable` or any cool-down), with the earliest
+     `retry_at`;
+  5. `active`.
+- **Labels.** An account's `label` often is its e-mail address. It is in
+  the stream only with `params.details: true`, which only the page sets.
+  So it is shown on screen and never reaches the CLI, MCP, history,
+  events or logs. Everywhere else an account is its provider and
+  `auth_index`.
+- **Status.** The card reports one of:
+  - `off` (no key file);
+  - `ok`;
+  - `unauthorized` (401 or 403: "the key was refused");
+  - `disabled` (404: the proxy's management API is off);
+  - `unreachable`;
+  - `refused` (the key file's owner or mode);
+  - `unknownShape` (the reply did not decode; plan 008's parse-failure
+    rule applies).
+
+An agent's own usage card (Claude's limits) describes the agent's
+sign-in. It does not describe the accounts a routed session actually
+spends, so a routed session's card links to the proxy card instead.
+
 ### Sessions, leftovers, orphans
 
 - A **session** is a running agent process (and its state file when there
@@ -134,8 +262,18 @@ page is visible (`params.details: true`, which only the page sets).
  "leftovers":[{"pid":4300,"name":"vite","session":"claude:…","endedAgoSec":360,"port":5173,"rssBytes":0}],
  "orphans":[{"pid":5100,"name":"tsserver","ageSec":86400,"rssBytes":0}],
  "needsYou":1,
- "usage":{"claude":{"fiveHour":{"percent":42,"resetsAt":0},"sevenDay":{"percent":10,"resetsAt":0},"at":0}}}
+ "usage":{"claude":{"fiveHour":{"percent":42,"resetsAt":0},"sevenDay":{"percent":10,"resetsAt":0},"at":0}},
+ "proxies":[{"kind":"cliproxyapi","pid":4400,"ports":[8317],"allInterfaces":true,
+             "sessions":["claude:…"],"management":"ok","observedAtUnix":0,
+             "accounts":[{"provider":"claude","index":"…","state":"cooling","retryAtUnix":0,
+                          "requestsLastHour":{"ok":12,"failed":1},"quotaObservedAtUnix":0,
+                          "fiveHour":{"percent":42,"resetsAtUnix":0},
+                          "sevenDay":{"percent":10,"resetsAtUnix":0}}]}]}
 ```
+
+`proxies` is empty when no proxy runs. `accounts` is empty unless
+`management` is `ok`. `label` appears in an account only with
+`params.details: true`.
 
 With no subscriber and a bar item or badge enabled, a light sweep
 (processes and state files only) runs every 30 s. With neither, nothing
@@ -149,6 +287,12 @@ runs.
 
 All need `confirm`, list every pid with its name, port and age, and obey
 architecture §5.4. A live agent process itself is never in a cleanup list.
+Nor is a CLIProxyAPI process: it is a service the user runs, even when an
+agent's shell started it, so it is never a leftover or an orphan.
+
+CLIProxyAPI has no actions. mirqab does not reset a cool-down, refresh a
+credential, enable or disable an account, or start a sign-in, although
+the management API offers all of these.
 
 ### Page
 
@@ -164,6 +308,19 @@ architecture §5.4. A live agent process itself is never in a cleanup list.
 - Sidebar badge: the `needsYou` count. A notification on a session entering
   `needs-you` is off by default (`config.agents.notify`).
 - Pinnable card `agents.sessions`.
+- A CLIProxyAPI card, shown only while the proxy runs. It holds:
+  - where the proxy listens, with a warning pill when it listens on
+    every interface;
+  - the routed sessions;
+  - with level 2 on, one row per account: provider glyph, the label, a
+    state pill (active, cooling until HH:MM, quota until HH:MM, sign in
+    needed, disabled), a bar for each limit window with its reset time,
+    requests and failures in the last hour, and the age of the quota
+    reading.
+
+  With level 2 off, the card ends with one line that says what a key
+  file would add and where to set it. A routed session's card carries a
+  small "via CLIProxyAPI" label. Pinnable card `agents.proxy`.
 
 ### CLI and MCP
 
@@ -171,6 +328,9 @@ architecture §5.4. A live agent process itself is never in a cleanup list.
 `mirqab orphans [--kill] [-y] [--dry-run]`. MCP: `agent_sessions`,
 `orphans` (read), `cleanup_agent_leftovers` (acts, plan 005's flow; the
 calling agent's own session and ancestry are excluded). Bar item `agents`.
+`mirqab agents` prints a CLIProxyAPI section (listen ports, routed
+sessions, accounts by provider and index with state and limits, never a
+label). MCP `agent_sessions` carries the same, without labels.
 
 Session events (`agent-start`, `agent-end`, with agent and project name
 only) go to the `event` table for Trends.
@@ -188,7 +348,34 @@ only) go to the `event` table for Trends.
 - **One generic "AI process" heuristic instead of adapters.** The formats
   differ too much, and a wrong guess kills the wrong thing.
 - **Usage through a vendor's billing API with a pasted key.** A stored
-  secret in this app's config.
+  secret in this app's config. The CLIProxyAPI key file differs in three
+  ways:
+  - it unlocks a service the user runs on their own machine, not a
+    vendor's account;
+  - mirqab's config holds only its path, and the file stays the user's;
+  - the proxy offers no other way to read its accounts (see "Linux data
+    sources").
+
+  It is still a full administrator key, so it is opt-in, read per
+  request, and used for one GET.
+- **Reading CLIProxyAPI's `config.yaml` or its credential folder**
+  (`~/.cli-proxy-api` by default; `config.example.yaml`,
+  `oauth.auth-dir`). The config holds client keys and upstream API keys,
+  and the folder holds every account's OAuth tokens. The management key
+  is not in either in a usable form.
+- **Reading `MANAGEMENT_PASSWORD` from the proxy's environment.**
+  Environment values are never read (privacy rule 4).
+- **`/usage-queue` (v8: `/observability/usage/queue`).** It pops records
+  (`internal/api/handlers/management/usage.go:23-37`). Reading it would
+  take them from the proxy's own management panel or any other consumer.
+- **`/observability/usage/api-keys`.** Its reply is keyed by
+  `base_url|api_key`
+  (`internal/api/handlers/management/api_key_usage.go:57, 93`), so
+  it would hand mirqab the upstream secrets.
+- **The proxy's logs and request logs.** Request logs hold prompts and
+  replies.
+- **Finding the proxy by probing port 8317.** That is a network request
+  nobody asked for. Detection is by process.
 
 ## Tests and fixtures
 
@@ -202,6 +389,17 @@ added to `procs.tsv`: two Claude sessions (one ended, with a surviving
 that must **not** be classed as a leftover. A stub `curl` returning a
 usage reply.
 
+For CLIProxyAPI the fixtures add:
+- a `cli-proxy-api` process in `procs.tsv`, listening on 8317 on every
+  interface in the fixture `proc/net/tcp6`;
+- an established loopback connection to it from one Claude session;
+- a stub `curl` that returns a synthetic `auth-files` reply. The reply
+  covers a Claude account with quota signals, a Codex account in a quota
+  cool-down, a disabled Gemini account and one needing sign-in. Every
+  entry also carries `email`, `id_token`, `name` and `path` with made-up
+  values, so the tests can show they never get through;
+- a key file at mode 0600 and one at 0644.
+
 | Test | Checks |
 |------|--------|
 | `crates/mirqab-core/tests/agents.rs` | Each adapter's sessions from fixtures; states; a missing or corrupt file degrades to process-only |
@@ -209,7 +407,10 @@ usage reply.
 | same | **Privacy**: with `details` false no transcript file is opened (the `Root` test double records opens); the serialised stream contains no transcript text beyond the 80-character title; no environ value appears; the `curl` argv has no token (it is on stdin) and the log has none |
 | same | Read-only: after a full run the fixture tree's checksums are unchanged |
 | same | Usage off by default makes no request; on, at most one per 5 minutes; an expired token makes no second request |
-| `tests/test-ui-agents.sh` (`mirqab-ui --selftest agents`, plan 001) | Cards, the badge count, the cleanup dialog |
+| `crates/mirqab-core/tests/agents_proxy.rs` | Level 1: the proxy, its ports, `allInterfaces`, the routed session and the 10-minute mark; no process means no request and no socket opened to 8317; the proxy is never a leftover or an orphan |
+| same | Level 2, **privacy first**: no key file means no request. The 0644 key file gives `refused` and no request. The key is absent from `curl`'s argv (it is on stdin), from the log and from the stream. `email`, `id_token`, `name` and `path` values appear nowhere in the stream, the CLI output or the MCP reply. `label` appears only with `details: true`. The request builder only ever produces the one GET |
+| same | Level 2: account states in priority order; Claude and Codex limits from signals; requests in the last hour from the buckets; 401, 404, a timeout and an undecodable reply each give their status; no request while the page is hidden; at most one in flight |
+| `tests/test-ui-agents.sh` (`mirqab-ui --selftest agents`, plan 001) | Cards, the badge count, the cleanup dialog, the CLIProxyAPI card with level 2 off and on |
 | `tests/test-cli.sh` | `agents`, `cleanup --dry-run`, `orphans` |
 
 ## Acceptance
@@ -223,6 +424,10 @@ usage reply.
 4. The privacy and read-only tests pass.
 5. With the tab closed and no badge, no agent file is read
    (`mirqab status` shows no `agents` subscriber).
+6. With CLIProxyAPI running and an agent routed through it, the card
+   shows where it listens and the routed session within 10 s. With a key
+   file, it shows each account's state, and a Claude account's 5-hour
+   bar matches the proxy's own management panel (an owner check).
 
 ## Checklist
 
@@ -240,6 +445,17 @@ usage reply.
 8. Settings: the usage switch with the sentence explaining exactly what it
    reads and sends; the notification switch.
 9. Append `agents.sessions` to the Home seed list.
+10. CLIProxyAPI, as its own pull request after step 6, privacy tests
+    first:
+    - `…/agents/proxy/{mod,cliproxyapi}.rs`;
+    - the fixtures and `agents_proxy.rs`;
+    - the card (`crates/mirqab-ui/src/tabs/agents/proxy_card.rs`) and
+      its view model;
+    - the settings `agents.cliproxyapi.keyFile` and
+      `agents.cliproxyapi.url`, with a sentence that says what the key
+      unlocks and that mirqab only reads one list.
+
+    Step 1 covers its Unverified items too.
 
 ## Unverified
 
@@ -254,3 +470,16 @@ usage reply.
 - Whether the Claude usage endpoint and header are still accepted; it is
   undocumented and may change. If it fails, the usage card says so and the
   feature stays off.
+- CLIProxyAPI:
+  - the executable's name on the development machine, and how the owner
+    installed it (release archive, a package, or Docker);
+  - whether the installed version serves `/v0/management/auth-files`
+    with the fields used. They were read at `8aaf875`, and the project
+    renames things across versions (the v8 configuration layout);
+  - the values of `status` in an entry;
+  - the Claude signal names besides `5h-utilization` and `7d-reset`, and
+    the Codex ones, read from a real reply with values redacted;
+  - whether a routed agent's connection stays open long enough for a 5 s
+    sweep to see it;
+  - under Docker: whether plan 007's container mapping finds the
+    published port.

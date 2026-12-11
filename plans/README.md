@@ -110,6 +110,7 @@ written into the plan it affects, with the date.
 | 12 | An Unlicense dependency | Accepted (2026-11-13): Unlicense goes on `cargo deny`'s allow-list for `ksni` only | plan 004 |
 | 13 | `libpulse` required or optional | A hard dependency of the package (2026-11-13) | plans 014, 020 |
 | 14 | Hardware for acceptance | Fans and Battery ship tested on fixtures, marked so; the owner runs the hardware steps later (2026-11-13) | plans 013, 015 |
+| 15 | CLIProxyAPI | Supported in the Agents tab (2026-12-11), read-only: the process, where it listens and routed sessions always; accounts and quota opt-in through a key file the user names | plan 008 |
 
 ### What the toolkit change moved
 
@@ -136,3 +137,9 @@ inside plans:
 
 Questions 2 to 5 of this list were answered on 2026-11-13 (rows 11 to 14
 above).
+
+6. **CLIProxyAPI's management key** (plan 008, "CLIProxyAPI"). The
+   accounts view needs the proxy's administrator key, and the proxy
+   offers no read-only key. The plan reads the key from a file the user
+   names, for one GET, and never stores it. Is a key file acceptable, or
+   should the card stay at level 1 (process, ports, routed sessions)?
