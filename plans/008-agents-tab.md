@@ -66,7 +66,7 @@ No root anywhere. Everything is the user's own files and processes.
 | Claude Code's provider settings | `env.ANTHROPIC_BASE_URL` in `~/.claude/settings.json`, and in `.claude/settings.json` and `.claude/settings.local.json` under the session's `cwd`. Claude Code takes provider variables from a settings file's `env` object (https://code.claude.com/docs/en/settings **[unverified]**; also reported by vorssaint-utils `docs/PRIVACY.md:86` at `d24527c`, plan 025). The same object usually holds `ANTHROPIC_AUTH_TOKEN`, the proxy client key |
 | What a client key can read | Nothing about accounts. The proxy's client routes are `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`, chat, completions, responses and media (`internal/api/server_routes.go:69-96`). Usage and quota exist only under the management API |
 | Accounts, quota, cool-downs (opt-in) | `GET /v0/management/auth-files` on the proxy (`internal/api/server_management.go:180`). It returns `{"observed_at", "files":[…]}` (`internal/api/handlers/management/auth_files.go:178`); see "CLIProxyAPI" under Design for the fields kept. Needs the proxy's management key (below) |
-| The management key | `Authorization: Bearer <key>` (`docs/management-api-v8.md`, "Access"). Every management request needs it, from localhost too. An empty `management.secret-key` turns the API off (`config.example.yaml`, `management`). The proxy hashes a plaintext key on start-up (same place), so the key cannot be read back from its config. There is no read-only key. The only other routes in are `MANAGEMENT_PASSWORD` in the proxy's own environment (`internal/api/server.go:167`) and a runtime-only password for apps that embed the proxy (`sdk/api/options.go:33-35`); mirqab can use neither |
+| The management key | `Authorization: Bearer <key>` (`docs/management-api-v8.md`, "Access"). Every management request needs it, from localhost too. An empty `management.secret-key` turns the API off (`config.example.yaml`, `management`). The proxy hashes a plaintext key on start-up (same place), so the key cannot be read back from its config. There is no read-only key. The only other routes in are `MANAGEMENT_PASSWORD` in the proxy's own environment (`internal/api/server.go:167`) and a runtime-only password for apps that embed the proxy (`sdk/api/options.go:33-35`); mirqab can use neither, so the user enters the key in the Providers dialog (owner, 2026-12-11) |
 
 ## Not possible on Linux
 
@@ -143,32 +143,72 @@ has no sessions of its own. It works in two levels.
 On each 5 s sweep, sessions are matched to the proxy as described in
 "CLIProxyAPI as Claude Code's provider" below.
 
-If no such process exists, nothing is probed: mirqab never knocks on
-port 8317 to find out.
+If no such process exists and no provider is configured (level 2),
+nothing is probed: mirqab never knocks on port 8317 to find out.
 
-**Level 2: accounts, opt-in.** Off until the user names a key file.
+**Level 2: accounts, once the user adds the proxy as a provider.** The
+owner chose the flow on 2026-12-11: pick CPA from a dropdown, then give
+its URL and key.
 
-- **The key.**
-  - The setting `agents.cliproxyapi.keyFile` holds a path to a file the
-    user creates, holding the proxy's management key. It is empty by
-    default.
-  - mirqab never stores the key in `config.json` and never writes the
-    file.
-  - On each request the file is opened with `O_NOFOLLOW`. It must be
-    owned by the user and unreadable by group and others; otherwise the
-    card shows "key file is readable by others" and makes no request.
-  - The key is read (4 KiB at most), passed to `curl` on stdin
-    (`--config -`), and dropped. This is the same path as the agents'
-    tokens (privacy rule 3): never in argv, never logged, never copied.
+- **Adding it.** The Agents page header has a Providers button. It opens
+  a dialog with:
+  1. a dropdown of provider kinds. "CLIProxyAPI (CPA)" is its only entry
+     for now; the dropdown is there because the owner asked for it, and
+     a later kind is a new owner decision;
+  2. **URL**, prefilled with `http://127.0.0.1:<port>` when level 1
+     found a local proxy, empty otherwise;
+  3. **Management key**, a password field, under the line "The
+     `management.secret-key` from CLIProxyAPI's config. A client API key
+     will not work.";
+  4. **Test**, which makes one request with the typed key and saves
+     nothing, then shows the number of accounts or the error; and
+     **Save**.
+
+  The CPA card's last line, "Add it as a provider to see its accounts",
+  opens the same dialog with CLIProxyAPI already chosen. A saved
+  provider is listed with its URL, "key saved" (the key is never shown
+  again), Replace key, and Remove.
+- **Where it is kept.**
+  - The URL goes into `config.json` as
+    `agents.providers: [{"id":"cpa-1","kind":"cliproxyapi","url":"…"}]`,
+    through `config.set`.
+  - The key goes into `~/.local/state/mirqab/secrets.json`, keyed by the
+    provider id. The file is mode 0600, in the 0700 state directory that
+    history already uses (architecture §5.5). It never goes into
+    `config.json`, because that file may be a symlink into a dotfiles
+    repository (same section).
+  - Only the action `agents.provider.set` writes the secrets file, and
+    only `agents.provider.remove` deletes an entry. Both go through
+    `act.rs`, and both take `dryRun`; remove also takes `confirm`. The
+    write is an atomic replace, created 0600 and opened with
+    `O_NOFOLLOW`. A symlink in its place, or a file another user owns,
+    is refused.
+  - The key is write-only. No request returns it: `config.get`,
+    `status`, the action's `wouldDo`, its `event` row and every log say
+    "key set", never the value.
+  - For each request the daemon reads the key, passes it to `curl` on
+    stdin (`--config -`), and drops it, as with the agents' tokens
+    (privacy rule 3).
 - **The request.** Exactly one:
-  - `GET <base>/v0/management/auth-files`, with a 3 s timeout and a
-    1 MiB cap on the reply;
-  - `<base>` is `http://127.0.0.1:<port>` from level 1, or the setting
-    `agents.cliproxyapi.url` when the proxy uses TLS or a non-loopback
-    address;
-  - the path is a constant in the request builder, which takes no path
+  - `GET <url>/v0/management/auth-files`, with a 3 s timeout and a
+    1 MiB cap on the reply.
+  - `<url>` must be `https://`, or `http://` to a loopback host
+    (127.0.0.0/8, `::1`, `localhost`). Plain HTTP to any other host
+    would send the administrator key in clear, so Test and Save refuse
+    it. TLS uses the system's trust store, and there is no "accept any
+    certificate" switch.
+  - A URL the user entered is a request the user turned on
+    (architecture §10). So a CPA on another machine or in a container
+    works with no local process; its card simply has no pid or ports.
+  - The path is a constant in the request builder, which takes no path
     argument. No other endpoint can be called, and nothing is ever
     written to the proxy.
+  - When a configured URL is a loopback address on a port the local
+    proxy listens on, level 1 and level 2 share one card.
+- **Which key.** Accounts need the management key. A client key (from
+  `access.api-keys`, the kind Claude Code holds) gets 401 from the
+  management API. The dialog then says "The proxy refused this key.
+  Accounts need the management key, not a client API key."
 - **When.** Once when the Agents page becomes visible, then every 30 s
   while it stays visible, with at most one request in flight. Never
   while the page is hidden: no bar item or badge uses level 2.
@@ -213,12 +253,13 @@ port 8317 to find out.
   events or logs. Everywhere else an account is its provider and
   `auth_index`.
 - **Status.** The card reports one of:
-  - `off` (no key file);
+  - `off` (no provider configured);
   - `ok`;
   - `unauthorized` (401 or 403: "the key was refused");
   - `disabled` (404: the proxy's management API is off);
   - `unreachable`;
-  - `refused` (the key file's owner or mode);
+  - `insecureUrl` (plain HTTP to a host that is not loopback; only a
+    hand-edited config can hold one, since the dialog refuses it);
   - `unknownShape` (the reply did not decode; plan 008's parse-failure
     rule applies).
 
@@ -235,7 +276,8 @@ follow.
 1. **Settings.** The effective `env.ANTHROPIC_BASE_URL` from the session's
    settings files (local project, then shared project, then user, in
    Claude Code's order of precedence **[unverified]**) is a loopback URL
-   whose port is one the proxy listens on.
+   whose port is one the local proxy listens on, or has the scheme, host
+   and port of a configured provider's URL.
    - Each file is decoded into a struct whose only field is that one
      value. `ANTHROPIC_AUTH_TOKEN` and the rest of `env` are skipped by
      the decoder and never held, logged or shown.
@@ -320,7 +362,7 @@ page is visible (`params.details: true`, which only the page sets).
  "orphans":[{"pid":5100,"name":"tsserver","ageSec":86400,"rssBytes":0}],
  "needsYou":1,
  "usage":{"claude":{"fiveHour":{"percent":42,"resetsAt":0},"sevenDay":{"percent":10,"resetsAt":0},"at":0}},
- "proxies":[{"kind":"cliproxyapi","pid":4400,"ports":[8317],"allInterfaces":true,
+ "proxies":[{"kind":"cliproxyapi","id":"cpa-1","pid":4400,"ports":[8317],"allInterfaces":true,
              "sessions":["claude:…"],"management":"ok","observedAtUnix":0,
              "accounts":[{"provider":"claude","index":"…","state":"cooling","retryAtUnix":0,
                           "requestsLastHour":{"ok":12,"failed":1},"quotaObservedAtUnix":0,
@@ -329,8 +371,10 @@ page is visible (`params.details: true`, which only the page sets).
 ```
 
 `proxies` is empty when no proxy runs. `accounts` is empty unless
-`management` is `ok`. `label` appears in an account only with
-`params.details: true`. A session gains `"via":"cliproxyapi"` or
+`management` is `ok`. `id` is set when the proxy is a configured
+provider; `pid` and `ports` are null for a remote one. A provider's
+`url`, and an account's `label`, appear only with `params.details:
+true`. A session gains `"via":"cliproxyapi"` or
 `"via":"custom"` when it is routed (absent otherwise). When the Claude
 usage check is skipped because Claude Code uses the proxy, `usage.claude`
 is replaced by `{"skipped":"cliproxyapi"}`.
@@ -378,9 +422,12 @@ the management API offers all of these.
     requests and failures in the last hour, and the age of the quota
     reading.
 
-  With level 2 off, the card ends with one line that says what a key
-  file would add and where to set it. A routed session's card carries a
-  small "via CLIProxyAPI" label. Pinnable card `agents.proxy`.
+  With level 2 off, the card ends with one line, "Add it as a provider
+  to see its accounts", which opens the Providers dialog. A routed
+  session's card carries a small "via CLIProxyAPI" label. Pinnable card
+  `agents.proxy`.
+- A Providers button in the page header, opening the dialog described
+  under "CLIProxyAPI", level 2.
 
 ### CLI and MCP
 
@@ -390,7 +437,12 @@ the management API offers all of these.
 calling agent's own session and ancestry are excluded). Bar item `agents`.
 `mirqab agents` prints a CLIProxyAPI section (listen ports, routed
 sessions, accounts by provider and index with state and limits, never a
-label). MCP `agent_sessions` carries the same, without labels.
+label). `mirqab agents provider add cliproxyapi --url URL [--dry-run]`
+reads the key from stdin, never from argv.
+`mirqab agents provider list` shows ids, kinds, URLs and "key set".
+`mirqab agents provider remove ID [-y] [--dry-run]` removes one. MCP
+`agent_sessions` carries each proxy's status and accounts, without labels
+or URLs. No MCP tool adds, reads or removes a provider.
 
 Session events (`agent-start`, `agent-end`, with agent and project name
 only) go to the `event` table for Trends.
@@ -408,16 +460,22 @@ only) go to the `event` table for Trends.
 - **One generic "AI process" heuristic instead of adapters.** The formats
   differ too much, and a wrong guess kills the wrong thing.
 - **Usage through a vendor's billing API with a pasted key.** A stored
-  secret in this app's config. The CLIProxyAPI key file differs in three
-  ways:
-  - it unlocks a service the user runs on their own machine, not a
-    vendor's account;
-  - mirqab's config holds only its path, and the file stays the user's;
-  - the proxy offers no other way to read its accounts (see "Linux data
-    sources").
-
-  It is still a full administrator key, so it is opt-in, read per
-  request, and used for one GET.
+  secret in this app's config. CLIProxyAPI is the owner's exception
+  (2026-12-11). It is a service the user runs, and it offers no other
+  way to read its accounts. Its key is entered in the Providers dialog
+  and kept write-only in a 0600 state file, never in `config.json`.
+- **A key file the user names.** This plan's first CLIProxyAPI design
+  (2026-12-11), replaced the same day by the owner's dropdown and form.
+- **The Secret Service (a keyring over D-Bus) for the key.** It needs a
+  new crate (`oo7` or `secret-service`, architecture §13). Not every
+  Hyprland setup runs a keyring, and the daemon can start before the
+  session's keyring is unlocked, so it would hit a prompt it cannot
+  show. Revisit if the owner asks.
+- **An MCP tool to add or read a provider.** An agent could then write
+  credentials into mirqab, or point it at a server of the agent's
+  choosing.
+- **Showing a saved key again.** Write-only is simpler to keep safe;
+  Replace key covers a typo.
 - **Reading CLIProxyAPI's `config.yaml` or its credential folder**
   (`~/.cli-proxy-api` by default; `config.example.yaml`,
   `oauth.auth-dir`). The config holds client keys and upstream API keys,
@@ -463,7 +521,8 @@ For CLIProxyAPI the fixtures add:
   cool-down, a disabled Gemini account and one needing sign-in. Every
   entry also carries `email`, `id_token`, `name` and `path` with made-up
   values, so the tests can show they never get through;
-- a key file at mode 0600 and one at 0644;
+- a configured provider in the fixture `config.json`, and a fixture
+  `secrets.json`, with a made-up management key;
 - `.claude/settings.json` in the fake home with `env.ANTHROPIC_BASE_URL`
   set to `http://127.0.0.1:8317` and a made-up `ANTHROPIC_AUTH_TOKEN`; a
   project `.claude/settings.local.json` that points one session
@@ -478,7 +537,7 @@ For CLIProxyAPI the fixtures add:
 | same | Read-only: after a full run the fixture tree's checksums are unchanged |
 | same | Usage off by default makes no request; on, at most one per 5 minutes; an expired token makes no second request |
 | `crates/mirqab-core/tests/agents_proxy.rs` | Level 1: the proxy, its ports, `allInterfaces`, the routed session and the 10-minute mark; no process means no request and no socket opened to 8317; the proxy is never a leftover or an orphan |
-| same | Level 2, **privacy first**: no key file means no request. The 0644 key file gives `refused` and no request. The key is absent from `curl`'s argv (it is on stdin), from the log and from the stream. `email`, `id_token`, `name` and `path` values appear nowhere in the stream, the CLI output or the MCP reply. `label` appears only with `details: true`. The request builder only ever produces the one GET |
+| same | Level 2, **privacy first**: no provider means no request. `agents.provider.set` creates `secrets.json` at 0600, never touches `config.json` beyond the URL, refuses a symlinked or foreign-owned secrets file, and writes nothing with `dryRun`. The key appears in no `config.get`, `status`, `wouldDo`, `event` row, log, stream, CLI output or MCP reply. `provider add` takes the key from stdin and refuses `--key` in argv. Plain HTTP to a host that is not loopback is refused by Test and Save, and a hand-edited one gives `insecureUrl` with no request. The key is absent from `curl`'s argv (it is on stdin). `email`, `id_token`, `name` and `path` values appear nowhere in the stream, the CLI output or the MCP reply. `label` appears only with `details: true`. The request builder only ever produces the one GET |
 | same | Provider: a session routed by settings is `via: cliproxyapi` with no connection open; the project file wins over the user file; the env-name-only session is `custom`; the made-up `ANTHROPIC_AUTH_TOKEN` appears nowhere in the stream, CLI, MCP or log; with the user file pointing at the proxy, the Claude usage check runs nothing (the stub `claude` and `curl` record no call) and `usage.claude` is `skipped` |
 | same | Level 2: account states in priority order; Claude and Codex limits from signals; requests in the last hour from the buckets; 401, 404, a timeout and an undecodable reply each give their status; no request while the page is hidden; at most one in flight |
 | `tests/test-ui-agents.sh` (`mirqab-ui --selftest agents`, plan 001) | Cards, the badge count, the cleanup dialog, the CLIProxyAPI card with level 2 off and on |
@@ -522,9 +581,13 @@ For CLIProxyAPI the fixtures add:
     - the fixtures and `agents_proxy.rs`;
     - the card (`crates/mirqab-ui/src/tabs/agents/proxy_card.rs`) and
       its view model;
-    - the settings `agents.cliproxyapi.keyFile` and
-      `agents.cliproxyapi.url`, with a sentence that says what the key
-      unlocks and that mirqab only reads one list.
+    - the Providers dialog
+      (`crates/mirqab-ui/src/tabs/agents/providers_dialog.rs`), with the
+      sentence that says what the key unlocks and that mirqab only reads
+      one list;
+    - the actions `agents.provider.set`, `agents.provider.remove` and
+      the request `agents.provider.test`; `act::write_secret` and the
+      secrets file; the `provider` CLI commands.
 
     Step 1 covers its Unverified items too.
 
@@ -554,6 +617,8 @@ For CLIProxyAPI the fixtures add:
     sweep to see it;
   - under Docker: whether plan 007's container mapping finds the
     published port;
+  - whether the owner's CPA is on loopback or behind HTTPS, so its URL
+    passes the plain-HTTP rule;
   - how the owner points Claude Code at the proxy: `env` in
     `~/.claude/settings.json` (the case the plan reads), a project file,
     a shell export, or `claude --settings`;
