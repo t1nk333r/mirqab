@@ -62,7 +62,9 @@ No root anywhere. Everything is the user's own files and processes.
 | Idle | A process's CPU time delta over 10 minutes |
 | CLIProxyAPI process | Plan 006's process cache. Release archives name the binary `cli-proxy-api` (`.github/workflows/release.yaml:166`). The Docker build names it `CLIProxyAPI` (`Dockerfile:17`), and the image is `eceasy/cli-proxy-api` (`.github/workflows/docker-image.yml:10`) **[unverified]** on the machine |
 | Where it listens | Plan 007's listening-socket table, for the proxy's pid. The default port is 8317, and the default host `""` binds every interface (`config.example.yaml`, `server.host`, `server.port`) |
-| Sessions routed through it | `/proc/net/tcp` and `tcp6` rows in state `01` (established) whose remote end is the proxy's port on a loopback address, mapped to pids through `/proc/<pid>/fd` exactly as plan 007 maps listeners. No environment value is read (privacy rule 4), so `ANTHROPIC_BASE_URL` is not used |
+| Sessions routed through it | Three signals, in "CLIProxyAPI as Claude Code's provider" below: Claude Code's settings files, the **name** `ANTHROPIC_BASE_URL` in the session's environment, and established loopback connections to the proxy's port (`/proc/net/tcp` and `tcp6` rows in state `01`, mapped to pids through `/proc/<pid>/fd` exactly as plan 007 maps listeners) |
+| Claude Code's provider settings | `env.ANTHROPIC_BASE_URL` in `~/.claude/settings.json`, and in `.claude/settings.json` and `.claude/settings.local.json` under the session's `cwd`. Claude Code takes provider variables from a settings file's `env` object (https://code.claude.com/docs/en/settings **[unverified]**; also reported by vorssaint-utils `docs/PRIVACY.md:86` at `d24527c`, plan 025). The same object usually holds `ANTHROPIC_AUTH_TOKEN`, the proxy client key |
+| What a client key can read | Nothing about accounts. The proxy's client routes are `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`, chat, completions, responses and media (`internal/api/server_routes.go:69-96`). Usage and quota exist only under the management API |
 | Accounts, quota, cool-downs (opt-in) | `GET /v0/management/auth-files` on the proxy (`internal/api/server_management.go:180`). It returns `{"observed_at", "files":[…]}` (`internal/api/handlers/management/auth_files.go:178`); see "CLIProxyAPI" under Design for the fields kept. Needs the proxy's management key (below) |
 | The management key | `Authorization: Bearer <key>` (`docs/management-api-v8.md`, "Access"). Every management request needs it, from localhost too. An empty `management.secret-key` turns the API off (`config.example.yaml`, `management`). The proxy hashes a plaintext key on start-up (same place), so the key cannot be read back from its config. There is no read-only key. The only other routes in are `MANAGEMENT_PASSWORD` in the proxy's own environment (`internal/api/server.go:167`) and a runtime-only password for apps that embed the proxy (`sdk/api/options.go:33-35`); mirqab can use neither |
 
@@ -138,10 +140,8 @@ has no sessions of its own. It works in two levels.
   proxy's default, and it puts the proxy on the local network, so the
   card says so.
 
-On each 5 s sweep, every agent session whose processes hold an
-established loopback connection to one of those ports is marked as
-routed through the proxy. An idle connection may close between
-requests, so the mark lasts 10 minutes after it was last seen.
+On each 5 s sweep, sessions are matched to the proxy as described in
+"CLIProxyAPI as Claude Code's provider" below.
 
 If no such process exists, nothing is probed: mirqab never knocks on
 port 8317 to find out.
@@ -222,9 +222,66 @@ port 8317 to find out.
   - `unknownShape` (the reply did not decode; plan 008's parse-failure
     rule applies).
 
-An agent's own usage card (Claude's limits) describes the agent's
-sign-in. It does not describe the accounts a routed session actually
-spends, so a routed session's card links to the proxy card instead.
+#### CLIProxyAPI as Claude Code's provider
+
+The owner runs CLIProxyAPI as Claude Code's provider (2026-12-11): Claude
+Code sends its requests to the proxy's `/v1/messages` in place of
+Anthropic's API, with the proxy's client key as its token. Four things
+follow.
+
+**1. Which sessions go through the proxy.** A Claude session is marked
+"via CLIProxyAPI" on the first of these signals that holds:
+
+1. **Settings.** The effective `env.ANTHROPIC_BASE_URL` from the session's
+   settings files (local project, then shared project, then user, in
+   Claude Code's order of precedence **[unverified]**) is a loopback URL
+   whose port is one the proxy listens on.
+   - Each file is decoded into a struct whose only field is that one
+     value. `ANTHROPIC_AUTH_TOKEN` and the rest of `env` are skipped by
+     the decoder and never held, logged or shown.
+   - Files are read when a session appears and again on an inotify
+     change, never on a timer.
+   - This signal holds while the session is idle waiting for the user,
+     when no connection is open.
+2. **A connection.** One of the session's processes holds an
+   established loopback connection to the proxy's port. An idle
+   connection may close between requests, so this mark lasts 10 minutes
+   after it was last seen.
+
+A session whose environment has the **name** `ANTHROPIC_BASE_URL` (a
+name, read under privacy rule 4) but matches neither rule is marked
+"custom provider". It is not attributed to the proxy, because the value
+is not read.
+
+**2. Which limits the usage card shows.** Claude Code's own limits
+(plan 008's endpoint, or the CLI check of plan 025 A1) describe a
+claude.ai sign-in. Sessions that go through the proxy do not spend that
+sign-in; they spend the proxy's accounts. So:
+
+- When the user-level settings point Claude Code at the proxy, the
+  Claude usage check is **not run**, and the usage card says "Claude
+  Code uses CLIProxyAPI; its accounts are on the proxy card". This
+  avoids a reading that would mislead, and the cost of a check nobody
+  needs.
+- When only some sessions go through the proxy (a project-level
+  setting), both cards are shown, each saying which sessions it covers.
+- The proxy's Claude accounts carry the same 5-hour and weekly windows
+  (from `anthropic-ratelimit-unified-*` signals, level 2). For this
+  owner, level 2 is where Claude limits come from.
+
+**3. Model names and tokens in transcripts.** Claude Code still writes
+its transcripts and session files. Its `message.model` is what the proxy
+answered, which may be an alias or a model from another vendor that the
+proxy translated into Claude's format. Its `usage` counts are whatever
+the proxy reported **[unverified]**. A routed session's card shows the
+model as written and labels the counts "as reported by the proxy". No
+mapping back to a vendor is attempted.
+
+**4. Claude Code's client key is not used.** It would let mirqab call
+the proxy's client routes and nothing more: no client route reports
+usage or quota (see "Linux data sources"). Asking for anything there
+would cost a model request. The accounts view still needs the
+management key (level 2).
 
 ### Sessions, leftovers, orphans
 
@@ -273,7 +330,10 @@ page is visible (`params.details: true`, which only the page sets).
 
 `proxies` is empty when no proxy runs. `accounts` is empty unless
 `management` is `ok`. `label` appears in an account only with
-`params.details: true`.
+`params.details: true`. A session gains `"via":"cliproxyapi"` or
+`"via":"custom"` when it is routed (absent otherwise). When the Claude
+usage check is skipped because Claude Code uses the proxy, `usage.claude`
+is replaced by `{"skipped":"cliproxyapi"}`.
 
 With no subscriber and a bar item or badge enabled, a light sweep
 (processes and state files only) runs every 30 s. With neither, nothing
@@ -376,6 +436,11 @@ only) go to the `event` table for Trends.
   replies.
 - **Finding the proxy by probing port 8317.** That is a network request
   nobody asked for. Detection is by process.
+- **Reading `ANTHROPIC_BASE_URL`'s value from a process environment.**
+  Privacy rule 4 allows names only. Settings files give the value for the
+  usual setup; a value exported only in a shell gives "custom provider".
+- **Using Claude Code's proxy client key.** No client route reports usage
+  or quota, and the key is a credential mirqab has no use for.
 
 ## Tests and fixtures
 
@@ -398,7 +463,12 @@ For CLIProxyAPI the fixtures add:
   cool-down, a disabled Gemini account and one needing sign-in. Every
   entry also carries `email`, `id_token`, `name` and `path` with made-up
   values, so the tests can show they never get through;
-- a key file at mode 0600 and one at 0644.
+- a key file at mode 0600 and one at 0644;
+- `.claude/settings.json` in the fake home with `env.ANTHROPIC_BASE_URL`
+  set to `http://127.0.0.1:8317` and a made-up `ANTHROPIC_AUTH_TOKEN`; a
+  project `.claude/settings.local.json` that points one session
+  elsewhere; and a session whose environment has the name
+  `ANTHROPIC_BASE_URL` and no matching settings.
 
 | Test | Checks |
 |------|--------|
@@ -409,6 +479,7 @@ For CLIProxyAPI the fixtures add:
 | same | Usage off by default makes no request; on, at most one per 5 minutes; an expired token makes no second request |
 | `crates/mirqab-core/tests/agents_proxy.rs` | Level 1: the proxy, its ports, `allInterfaces`, the routed session and the 10-minute mark; no process means no request and no socket opened to 8317; the proxy is never a leftover or an orphan |
 | same | Level 2, **privacy first**: no key file means no request. The 0644 key file gives `refused` and no request. The key is absent from `curl`'s argv (it is on stdin), from the log and from the stream. `email`, `id_token`, `name` and `path` values appear nowhere in the stream, the CLI output or the MCP reply. `label` appears only with `details: true`. The request builder only ever produces the one GET |
+| same | Provider: a session routed by settings is `via: cliproxyapi` with no connection open; the project file wins over the user file; the env-name-only session is `custom`; the made-up `ANTHROPIC_AUTH_TOKEN` appears nowhere in the stream, CLI, MCP or log; with the user file pointing at the proxy, the Claude usage check runs nothing (the stub `claude` and `curl` record no call) and `usage.claude` is `skipped` |
 | same | Level 2: account states in priority order; Claude and Codex limits from signals; requests in the last hour from the buckets; 401, 404, a timeout and an undecodable reply each give their status; no request while the page is hidden; at most one in flight |
 | `tests/test-ui-agents.sh` (`mirqab-ui --selftest agents`, plan 001) | Cards, the badge count, the cleanup dialog, the CLIProxyAPI card with level 2 off and on |
 | `tests/test-cli.sh` | `agents`, `cleanup --dry-run`, `orphans` |
@@ -482,4 +553,14 @@ For CLIProxyAPI the fixtures add:
   - whether a routed agent's connection stays open long enough for a 5 s
     sweep to see it;
   - under Docker: whether plan 007's container mapping finds the
-    published port.
+    published port;
+  - how the owner points Claude Code at the proxy: `env` in
+    `~/.claude/settings.json` (the case the plan reads), a project file,
+    a shell export, or `claude --settings`;
+  - Claude Code's precedence between user, project and local settings
+    for `env`;
+  - whether a routed transcript's `usage` counts are present and what
+    the proxy put in them, and what `message.model` holds;
+  - Codex pointed at the proxy (`model_providers` in
+    `~/.codex/config.toml`) is not covered here. If the owner does that
+    too, it is the same rule with Codex's file, added by owner decision.

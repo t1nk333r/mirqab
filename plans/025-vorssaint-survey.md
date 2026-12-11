@@ -158,6 +158,13 @@ own command-line tool instead.
   needs no process and no network. Ask the app-server only when the logs
   hold no reading from the last hour.
 
+**When Claude Code uses CLIProxyAPI.** The owner runs CLIProxyAPI as
+Claude Code's provider (plan 008, "CLIProxyAPI as Claude Code's
+provider", 2026-12-11). While the user-level settings point Claude Code
+at the proxy, plan 008 runs no Claude usage check by either mechanism,
+because the proxy's accounts are what the sessions spend. A1 then
+matters only for Codex, and for Claude sessions that bypass the proxy.
+
 The owner decides because of the "Token refresh" row. CLAUDE.md says
 mirqab "never refreshes a token". Under A1, mirqab still never refreshes
 a token, but its request can lead Claude Code to refresh its own.

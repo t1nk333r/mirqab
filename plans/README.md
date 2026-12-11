@@ -110,7 +110,7 @@ written into the plan it affects, with the date.
 | 12 | An Unlicense dependency | Accepted (2026-11-13): Unlicense goes on `cargo deny`'s allow-list for `ksni` only | plan 004 |
 | 13 | `libpulse` required or optional | A hard dependency of the package (2026-11-13) | plans 014, 020 |
 | 14 | Hardware for acceptance | Fans and Battery ship tested on fixtures, marked so; the owner runs the hardware steps later (2026-11-13) | plans 013, 015 |
-| 15 | CLIProxyAPI | Supported in the Agents tab (2026-12-11), read-only: the process, where it listens and routed sessions always; accounts and quota opt-in through a key file the user names | plan 008 |
+| 15 | CLIProxyAPI | Supported in the Agents tab (2026-12-11), read-only: the process, where it listens and routed sessions always; accounts and quota opt-in through a key file the user names. The owner runs it as Claude Code's provider, so a routed Claude session's limits come from the proxy's accounts, not Claude Code's sign-in | plan 008 |
 
 ### What the toolkit change moved
 
