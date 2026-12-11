@@ -366,7 +366,7 @@ stop_daemon
 # A copy of root-desktop whose apps have long names, two sharing the part
 # that is shown.
 LONG="$SANDBOX/root-long"
-cp -r "$FIXTURES/root-desktop" "$LONG"
+cp -R "$FIXTURES/root-desktop" "$LONG"
 sed -i 's/^Name=Example Browser$/Name=Example Browser Developer Edition X/' \
     "$LONG/usr/share/applications/example-browser.desktop"
 sed -i 's/^Name=Example Sync$/Name=Example Notes And Sync Tool One/' \
